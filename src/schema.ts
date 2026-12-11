@@ -319,6 +319,31 @@ export const listRoomFilesParamsSchema = z
   })
   .describe('チャットファイル一覧取得');
 
+/**
+ * @see https://developer.chatwork.com/reference/post-rooms-room_id-files
+ * ファイルはこの MCP サーバーが動いている端末のパスで渡す（stdio 前提）。
+ * 送れるのは環境変数 CHATWORK_UPLOAD_ALLOWED_DIRS に並べたフォルダの中だけ。
+ */
+export const uploadRoomFileParamsSchema = z
+  .object({
+    path: z.object({
+      room_id: z.number().int().describe('ルームID'),
+    }),
+    body: z.object({
+      file_path: z
+        .string()
+        .min(1)
+        .describe(
+          'アップロードするファイルの絶対パス（CHATWORK_UPLOAD_ALLOWED_DIRS の中にあるもの・5MB まで）',
+        ),
+      message: z
+        .string()
+        .optional()
+        .describe('ファイルと一緒に投稿するメッセージ本文'),
+    }),
+  })
+  .describe('チャットにファイルをアップロード');
+
 /** @see https://developer.chatwork.com/reference/get-rooms-room_id-files-file_id */
 export const getRoomFileParamsSchema = z
   .object({

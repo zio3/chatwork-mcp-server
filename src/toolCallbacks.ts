@@ -1,4 +1,6 @@
 import { CallToolResult } from '@modelcontextprotocol/server';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import nodePath from 'node:path';
 import { chatworkClient, ChatworkClientResponse } from './chatworkClient';
 import {
   acceptIncomingRequestParamsSchema,
@@ -9,6 +11,7 @@ import {
   deleteRoomLinkParamsSchema,
   deleteRoomMessageParamsSchema,
   getRoomFileParamsSchema,
+  uploadRoomFileParamsSchema,
   getRoomLinkParamsSchema,
   getRoomMessageParamsSchema,
   getRoomParamsSchema,
@@ -358,6 +361,89 @@ export const getRoomFile = (req: z.infer<typeof getRoomFileParamsSchema>) =>
       body: {},
     })
     .then(chatworkClientResponseToCallToolResult);
+
+/** Chatwork のアップロードの上限（5MB） */
+export const UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
+
+function uploadError(text: string): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text }] };
+}
+
+/**
+ * 環境変数 CHATWORK_UPLOAD_ALLOWED_DIRS（path.delimiter 区切り）を実体のパスにして返す。
+ * 未設定・空なら空配列（= アップロードは使えない）。
+ */
+async function allowedUploadDirs(): Promise<string[]> {
+  const raw = process.env['CHATWORK_UPLOAD_ALLOWED_DIRS'] ?? '';
+  const dirs = raw
+    .split(nodePath.delimiter)
+    .map((d) => d.trim())
+    .filter((d) => d.length > 0);
+  const resolved: string[] = [];
+  for (const dir of dirs) {
+    try {
+      resolved.push(await realpath(dir));
+    } catch {
+      // 無いフォルダは許可しない
+    }
+  }
+  return resolved;
+}
+
+/** file が dir の中（dir 自身ではない）にあるか。Windows は大文字小文字を区別しない */
+export function isInsideDir(file: string, dir: string): boolean {
+  const rel = nodePath.relative(dir, file);
+  if (rel === '' || nodePath.isAbsolute(rel)) return false;
+  const first = rel.split(nodePath.sep)[0];
+  return first !== '..';
+}
+
+export const uploadRoomFile = async (
+  req: z.infer<typeof uploadRoomFileParamsSchema>,
+): Promise<CallToolResult> => {
+  const dirs = await allowedUploadDirs();
+  if (dirs.length === 0) {
+    return uploadError(
+      'Error: CHATWORK_UPLOAD_ALLOWED_DIRS が設定されていないため、ファイルのアップロードは使えません',
+    );
+  }
+  if (!nodePath.isAbsolute(req.body.file_path)) {
+    return uploadError('Error: file_path は絶対パスで指定してください');
+  }
+
+  // シンボリックリンク・.. を解いた実体で判定する
+  let real: string;
+  try {
+    real = await realpath(req.body.file_path);
+  } catch {
+    return uploadError(`Error: ファイルが見つかりません: ${req.body.file_path}`);
+  }
+  if (!dirs.some((dir) => isInsideDir(real, dir))) {
+    return uploadError(
+      'Error: このファイルはアップロードを許可したフォルダ（CHATWORK_UPLOAD_ALLOWED_DIRS）の外にあります',
+    );
+  }
+
+  const info = await stat(real);
+  if (!info.isFile()) {
+    return uploadError('Error: file_path がファイルではありません');
+  }
+  if (info.size > UPLOAD_MAX_BYTES) {
+    return uploadError(
+      `Error: ファイルが大きすぎます（${info.size} バイト・上限 ${UPLOAD_MAX_BYTES} バイト）`,
+    );
+  }
+
+  const form = new FormData();
+  form.append('file', new Blob([await readFile(real)]), nodePath.basename(real));
+  if (req.body.message !== undefined && req.body.message !== '') {
+    form.append('message', req.body.message);
+  }
+
+  return chatworkClient()
+    .upload({ path: `/rooms/${req.path.room_id}/files`, form })
+    .then(chatworkClientResponseToCallToolResult);
+};
 
 export const getRoomLink = (req: z.infer<typeof getRoomLinkParamsSchema>) =>
   chatworkClient()

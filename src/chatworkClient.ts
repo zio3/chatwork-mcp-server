@@ -58,6 +58,30 @@ export class ChatworkClient {
     }
 
     const response = await fetch(url.toString(), fetchInit);
+    return ChatworkClient.toResponse(url, response);
+  }
+
+  /**
+   * multipart/form-data で送る（ファイルのアップロード用）。
+   * Content-Type は fetch が boundary 付きで組み立てるので、ここでは付けない。
+   */
+  async upload(req: {
+    path: string;
+    form: FormData;
+  }): Promise<ChatworkClientResponse> {
+    const url = new URL(`https://api.chatwork.com/v2${req.path}`);
+    const response = await fetch(url.toString(), {
+      method: 'POST',
+      headers: { 'X-ChatWorkToken': this.token },
+      body: req.form,
+    });
+    return ChatworkClient.toResponse(url, response);
+  }
+
+  private static async toResponse(
+    url: URL,
+    response: Response,
+  ): Promise<ChatworkClientResponse> {
     const rawResponseText = await response.text();
 
     // Unicodeエスケープを解除する
